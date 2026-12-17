@@ -15,6 +15,7 @@
 import sys
 import os
 import socket
+import time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 from typing import Any, Generator, Optional, Type
@@ -126,7 +127,17 @@ def remote_chromium_endpoint(tmp_path: Path) -> Generator[str, None, None]:
         try:
             owner_page = context.pages[0]
             owner_page.set_content("<title>Remote Chromium</title>")
-            port = (tmp_path / "DevToolsActivePort").read_text().splitlines()[0]
+            # The Playwright pipe can be ready before Chromium publishes its CDP port.
+            port_file = tmp_path / "DevToolsActivePort"
+            deadline = time.monotonic() + 10
+            while True:
+                lines = port_file.read_text().splitlines() if port_file.exists() else []
+                if lines and lines[0].isdigit():
+                    port = lines[0]
+                    break
+                if time.monotonic() >= deadline:
+                    pytest.fail("Chromium did not publish its CDP port")
+                time.sleep(0.05)
             yield f"http://127.0.0.1:{port}"
             assert owner_page.title() == "Remote Chromium"
         finally:
