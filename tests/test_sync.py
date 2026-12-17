@@ -1670,6 +1670,27 @@ def test_with_page(page):
     ]
 
 
+def test_cdp_endpoint(testdir: pytest.Testdir, remote_chromium_endpoint: str) -> None:
+    testdir.makeconftest(
+        f"""
+        import pytest
+
+        @pytest.fixture(scope="session")
+        def cdp_endpoint():
+            return {remote_chromium_endpoint!r}
+        """
+    )
+    testdir.makepyfile(
+        """
+        def test_page(browser, page):
+            assert browser.contexts[0].pages[0].title() == "Remote Chromium"
+            page.set_content("<h1>Connected</h1>")
+            assert page.locator("h1").inner_text() == "Connected"
+        """
+    )
+    testdir.runpytest().assert_outcomes(passed=1)
+
+
 def test_connect_options_should_work(testdir: pytest.Testdir) -> None:
     server_process = None
     try:
