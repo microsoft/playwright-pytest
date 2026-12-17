@@ -503,6 +503,12 @@ def connect_options() -> Optional[Dict]:
     return None
 
 
+@pytest.fixture(scope="session")
+def cdp_endpoint() -> Optional[str]:
+    """HTTP or WebSocket endpoint of an existing Chromium browser."""
+    return None
+
+
 def _to_remote_launch_options(launch_options: Dict) -> Dict:
     # The server reads the launch options header with the protocol option
     # names, e.g. slowMo, while the Python API takes slow_mo. Only the option
@@ -519,9 +525,15 @@ def launch_browser(
     browser_type_launch_args: Dict,
     browser_type: BrowserType,
     connect_options: Optional[Dict],
+    cdp_endpoint: Optional[str],
 ) -> Callable[..., Browser]:
+    if cdp_endpoint and connect_options:
+        raise pytest.UsageError("Set either cdp_endpoint or connect_options, not both.")
+
     def launch(**kwargs: Dict) -> Browser:
         launch_options = {**browser_type_launch_args, **kwargs}
+        if cdp_endpoint:
+            return browser_type.connect_over_cdp(cdp_endpoint)
         if connect_options:
             browser = browser_type.connect(
                 **(
