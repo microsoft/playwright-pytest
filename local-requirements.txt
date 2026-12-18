@@ -6,7 +6,7 @@ twine==4.0.1
 wheel==0.46.2
 flake8==7.1.1
 pre-commit==4.0.1
-Django==4.2.24
+Django==5.2.20
 pytest-xdist==3.8.0
 # Only used by the test suite; the inner pytest runs block it unless a test opts in.
 pytest-rerunfailures==16.7
