@@ -15,6 +15,9 @@
 import sys
 import os
 import socket
+import time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
 from typing import Any, Generator, Optional, Type
 import pytest
 import threading
@@ -113,3 +116,29 @@ def test_server() -> Generator[HTTPTestServer, None, None]:
     server.start()
     yield server
     server.stop()
+
+
+@pytest.fixture
+def remote_chromium_endpoint(tmp_path: Path) -> Generator[str, None, None]:
+    with sync_playwright() as pw:
+        context = pw.chromium.launch_persistent_context(
+            tmp_path, args=["--remote-debugging-port=0"]
+        )
+        try:
+            owner_page = context.pages[0]
+            owner_page.set_content("<title>Remote Chromium</title>")
+            # The Playwright pipe can be ready before Chromium publishes its CDP port.
+            port_file = tmp_path / "DevToolsActivePort"
+            deadline = time.monotonic() + 10
+            while True:
+                lines = port_file.read_text().splitlines() if port_file.exists() else []
+                if lines and lines[0].isdigit():
+                    port = lines[0]
+                    break
+                if time.monotonic() >= deadline:
+                    pytest.fail("Chromium did not publish its CDP port")
+                time.sleep(0.05)
+            yield f"http://127.0.0.1:{port}"
+            assert owner_page.title() == "Remote Chromium"
+        finally:
+            context.close()
