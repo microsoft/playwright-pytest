@@ -503,6 +503,11 @@ def connect_options() -> Optional[Dict]:
     return None
 
 
+@pytest.fixture(scope="session")
+def cdp_options() -> Optional[Dict]:
+    return None
+
+
 def _to_remote_launch_options(launch_options: Dict) -> Dict:
     # The server reads the launch options header with the protocol option
     # names, e.g. slowMo, while the Python API takes slow_mo. Only the option
@@ -519,7 +524,11 @@ def launch_browser(
     browser_type_launch_args: Dict,
     browser_type: BrowserType,
     connect_options: Optional[Dict],
+    cdp_options: Optional[Dict],
 ) -> Callable[..., Browser]:
+    if connect_options and cdp_options:
+        raise pytest.UsageError("Set either connect_options or cdp_options, not both.")
+
     def launch(**kwargs: Dict) -> Browser:
         launch_options = {**browser_type_launch_args, **kwargs}
         if connect_options:
@@ -536,6 +545,8 @@ def launch_browser(
                     }
                 )
             )
+        elif cdp_options:
+            browser = browser_type.connect_over_cdp(**cdp_options)
         else:
             browser = browser_type.launch(**launch_options)
         return browser
