@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 from typing import Optional
@@ -1671,26 +1672,18 @@ def test_with_page(page):
     ]
 
 
-@pytest.mark.parametrize("connection_fixture", ["connect_options", "cdp_options"])
-def test_connect_options_should_work(
-    testdir: pytest.Testdir, connection_fixture: str
-) -> None:
-    # https://github.com/microsoft/playwright-pytest/issues/357
+def test_connect_options_should_work(testdir: pytest.Testdir) -> None:
     server_process = None
     try:
-        options = {"endpoint_url": "http://localhost:1234", "timeout": 10000}
-        if connection_fixture == "connect_options":
-            options = {"endpoint": "ws://localhost:1234", "timeout": 10000}
         testdir.makeconftest(
-            f"""
+            """
             import pytest
 
             @pytest.fixture(scope="session")
-            def {connection_fixture}(pytestconfig):
-                options = {options!r}
-                if {connection_fixture!r} == "cdp_options":
-                    options["slow_mo"] = pytestconfig.getoption("--slowmo")
-                return options
+            def connect_options():
+                return {
+                    "endpoint": "ws://localhost:1234",
+                }
             """
         )
         testdir.makepyfile(
@@ -1708,47 +1701,91 @@ def test_connect_options_should_work(
             """
         )
         result = testdir.runpytest()
-        assert "ECONNREFUSED" in "\n".join(result.outlines + result.errlines)
-        command = ["playwright", "run-server", "--port=1234"]
-        ready_message = "Listening on"
-        if connection_fixture == "cdp_options":
-            with sync_playwright() as playwright:
-                command = [
-                    playwright.chromium.executable_path,
-                    "--headless",
-                    "--remote-debugging-port=1234",
-                    f"--user-data-dir={testdir.tmpdir.join('chromium-profile')}",
-                ]
-            ready_message = "DevTools listening on"
+        assert "connect ECONNREFUSED" in "\n".join(result.outlines + result.errlines)
         server_process = subprocess.Popen(
-            command,
+            ["playwright", "run-server", "--port=1234"],
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
         )
         while True:
             stdout = server_process.stdout
             assert stdout
-            line = stdout.readline()
-            assert line, "Browser server exited before becoming ready"
-            if ready_message in str(line):
+            if "Listening on" in str(stdout.readline()):
                 break
         result = testdir.runpytest()
         result.assert_outcomes(passed=1)
-        # Exercise slow motion through each connection mode's options.
+        # Launch options are sent to the server with the protocol option names.
         result = testdir.runpytest("--slowmo", "300")
         result.assert_outcomes(passed=1)
-        if connection_fixture == "cdp_options":
+    finally:
+        assert server_process
+        # TODO: Playwright CLI on Windows via Python does not forward the signal
+        # hence we need to send it to the whole process group.
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(server_process.pid)])
+        else:
+            os.kill(server_process.pid, signal.SIGINT)
+        server_process.wait()
+
+
+def test_cdp_options_should_work(testdir: pytest.Testdir) -> None:
+    # https://github.com/microsoft/playwright-pytest/issues/357
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    testdir.makeconftest(
+        f"""
+        import pytest
+
+        @pytest.fixture(scope="session")
+        def cdp_options(pytestconfig):
+            return {{
+                "endpoint_url": "http://127.0.0.1:{port}",
+                "slow_mo": pytestconfig.getoption("--slowmo"),
+            }}
+        """
+    )
+    testdir.makepyfile(
+        """
+        import time
+
+        def test_cdp_options(browser, page, pytestconfig):
+            assert any(
+                remote_page.url == "data:text/html,cdp-owner"
+                for context in browser.contexts
+                for remote_page in context.pages
+            )
+            assert page.evaluate("1 + 1") == 2
+            page.set_content("<button>Click</button>")
+            started = time.monotonic()
+            for _ in range(3):
+                page.get_by_role("button").click()
+            slowmo = pytestconfig.getoption("--slowmo")
+            assert time.monotonic() - started >= 3 * slowmo / 1000
+        """
+    )
+    with sync_playwright() as playwright:
+        with playwright.chromium.launch(
+            args=[f"--remote-debugging-port={port}"]
+        ) as browser:
+            owner_page = browser.new_page()
+            owner_page.goto("data:text/html,cdp-owner")
+            result = testdir.runpytest()
+            result.assert_outcomes(passed=1)
+            result = testdir.runpytest("--slowmo", "300")
+            result.assert_outcomes(passed=1)
+            assert owner_page.evaluate("1 + 1") == 2
             testdir.makeconftest(
-                """
+                f"""
                 import pytest
 
                 @pytest.fixture(scope="session")
                 def connect_options():
-                    return {"endpoint": "ws://localhost:1234"}
+                    return {{"endpoint": "ws://127.0.0.1:{port}"}}
 
                 @pytest.fixture(scope="session")
                 def cdp_options():
-                    return {"endpoint_url": "http://localhost:1234"}
+                    return {{"endpoint_url": "http://127.0.0.1:{port}"}}
                 """
             )
             result = testdir.runpytest()
@@ -1756,17 +1793,6 @@ def test_connect_options_should_work(
             assert "Set either connect_options or cdp_options, not both." in "\n".join(
                 result.outlines
             )
-    finally:
-        # TODO: Playwright CLI on Windows via Python does not forward the signal
-        # hence we need to send it to the whole process group.
-        if server_process:
-            if sys.platform == "win32":
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(server_process.pid)]
-                )
-            else:
-                os.kill(server_process.pid, signal.SIGINT)
-            server_process.wait()
 
 
 def test_soft_assertion_single_failure(testdir: pytest.Testdir) -> None:
